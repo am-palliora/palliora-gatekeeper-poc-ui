@@ -1,0 +1,14 @@
+{
+  "checkpoint1": {
+    "agreementId": "0xc4c9ec99a7c69fe2fe509367dcc8b749fa97ddcfb8e9d2ab177d82f497ce6fef",
+    "submitBlock": 7825076,
+    "submitTxHash": "0x9490a7f448b155d972be4077d55d5d28bf977d5121dddbee12d51e0582284b6d",
+    "publishedAt": "2026-12-17T17:49:54.138Z"
+  },
+  "checkpoint2": {
+    "agreementId": "0xfbe93da8405c7a0537d3bf939538deea907b33bd50d3429e5cfe0bec9cd0a456",
+    "submitBlock": 7825082,
+    "submitTxHash": "0xf8553b2b7cd4b4353bac025ec9e641118a442b07e17831487e5c737d57590448",
+    "publishedAt": "2026-12-17T17:49:54.138Z"
+  }
+}

@@ -81,9 +81,9 @@ copy kept in sync, see Stage 3).
 - `initPalliora()` / `getEncAccount()` / `selectGuardian()` swap from
   reading `.env`/keyfiles to the wallet-derived keypairs.
 - `node:crypto`'s `randomUUID` → the browser's native `crypto.randomUUID()`.
-- The mock company API's bearer secret (`config.mockApiKey`) — still
-  undecided whether to embed client-side (same demo tradeoff as the keys,
-  lower stakes since it only gates fake demo data) — ask before Stage 3.
+- The mock company API's bearer secret and the real OpenRouter API key:
+  resolved (see Secrets below) — entered by the user into a Settings
+  panel, stored only in `localStorage`, never bundled.
 
 ## Staged build
 
@@ -92,16 +92,46 @@ copy kept in sync, see Stage 3).
 2. **Wallet + funding UI** — MetaMask connect, derive both keypairs
    (signer + encAccount) via the fixed-message/keccak256/poseidon2
    pattern, show derived address + live balance + funding instructions.
-   No chain writes yet.
-3. **Port the 9-step flow** — get one full scenario running end-to-end
-   from the browser, reusing the chain repo's dispatcher logic with the
-   seams above swapped in. Resolve the mock-API-secret question first.
-4. **Live progress UI** — stream step-by-step status (which of the 9
-   steps is running, artefact name + agreementId as each settles) instead
-   of a single blocking call. A full turn takes minutes; the tab must stay
-   open, there's no server-side job to resume if it's closed.
-5. **Provenance display + polish** — final answer, expandable panel citing
-   `policy_da` / `provenance_da`, basic styling.
+   **Done** (`src/wallet.ts`, wired into `src/main.ts`).
+3. **Port the 9-step flow** — **Done** (`src/dispatcher.ts`, ported from
+   the chain repo's `runTask`, accepting wallet-derived `signer`/
+   `encAccount`/`guardian` instead of reading `.env`). Verified with a
+   real, full end-to-end run from a headless browser against staging:
+   all ~10 on-chain agreements settled, checkpoint1 trimmed the tool
+   result, checkpoint2 allowed it through, and the final answer came back
+   coherent, citing real agreement IDs/blocks.
+4. **Live progress UI** — **Done** (`src/main.ts`'s `onEvent` handler
+   renders a live step list with per-step agreementId/block as each
+   settles).
+5. **Provenance display + polish** — **Done**: final answer, expandable
+   panel citing `checkpoint1`/`checkpoint2` decisions and `policy_da` /
+   `provenance_da`, dark styling (`src/style.css`).
+
+## Secrets: Settings panel, not the bundle
+
+With no backend, the OpenRouter API key (real, paid) and the mock
+company-API key can't be baked into a publicly-hosted build — anyone who
+loads the page could pull them straight out of the JS bundle and spend
+against the real account. Resolved: a Settings panel
+(`src/settings.ts` + the panel in `src/main.ts`) lets each visitor paste
+their own OpenRouter API key, stored only in that browser's
+`localStorage`. It is never part of the built bundle and never sent
+anywhere except inline in the threshold-encrypted payload this browser
+sends on-chain for the `llm-proxy` artefact calls. The mock company API
+is lower-stakes (it only ever serves synthetic demo data), so its
+base URL/key ship as public build defaults but remain overridable in the
+same panel.
+
+## Hosting
+
+Deployed to Netlify (static site, `netlify.toml` → `npm run build` →
+`dist/`): **https://palliora-gatekeeper-poc.netlify.app**. The deployed
+build's env vars set only the low-stakes mock-API defaults — no
+`VITE_OPENROUTER_API_KEY` is set anywhere in the Netlify build, so the
+real key only ever exists in whichever browser's `localStorage` a user
+puts it in via Settings. Local dev uses `.env.local` (gitignored, copy
+`.env.local.example`) for convenience, including a real key for testing —
+that file is never deployed.
 
 ## Out of scope (for now)
 
