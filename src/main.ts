@@ -1,9 +1,11 @@
 import "./style.css";
+import { marked } from "marked";
+import DOMPurify from "dompurify";
 import { ensureSdkInit, config } from "./chain/config.js";
 import { contractLink } from "./chain/explorerLinks.js";
 import { hasMetaMask, connectAndDerive, fetchBalance, type DerivedIdentity } from "./wallet.js";
 import { selectGuardian } from "./chain/guardian.js";
-import { runTask, type UiEvent, type ProvenanceRecord } from "./dispatcher.js";
+import { runTask, type UiEvent, type ProvenanceRecord, type Checkpoint1Record } from "./dispatcher.js";
 import { loadSettings, saveSettings, hasRequiredSettings, type UserSettings } from "./settings.js";
 
 ensureSdkInit();
@@ -227,7 +229,7 @@ function renderResultPanel(): string {
     <div class="panel">
       <h3 style="margin-top:0">Result</h3>
       ${r.blocked ? `<p class="blocked">BLOCKED: ${escapeHtml(r.blocked_reason ?? "")}</p>` : `<p class="allowed">Allowed through checkpoint 2</p>`}
-      ${r.returned ? `<div class="answer">${escapeHtml(r.returned)}</div>` : ""}
+      ${r.returned ? `<div class="answer">${renderMarkdown(r.returned)}</div>` : ""}
       <details style="margin-top:16px">
         <summary>Provenance (click to expand)</summary>
         <p><strong>Checkpoint 1 decisions</strong></p>
@@ -240,13 +242,132 @@ function renderResultPanel(): string {
         ${r.provenance_da ? `<p><strong>This turn's provenance record</strong></p><div class="note mono"><a href="${contractLink(r.provenance_da.agreementId)}" target="_blank" rel="noopener">${r.provenance_da.agreementId}</a> @ block ${r.provenance_da.submitBlock}</div>` : ""}
       </details>
     </div>
+    ${renderGatekeeperComparison(r)}
   `;
+}
+
+/**
+ * The final answer is real markdown from an external LLM whose input is
+ * built from scraped ticket text -- i.e. not fully trusted -- and this
+ * page holds a live signing key in memory (see wallet.ts/dispatcher.ts).
+ * DOMPurify strips any script/event-handler/iframe payload before marked's
+ * HTML (headings, bold, and critically pipe-tables) ever reaches innerHTML.
+ */
+function renderMarkdown(md: string): string {
+  return DOMPurify.sanitize(marked.parse(md, { async: false, gfm: true }) as string);
 }
 
 function escapeHtml(s: string): string {
   const div = document.createElement("div");
   div.textContent = s;
   return div.innerHTML;
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function isRecordArray(v: unknown): v is Record<string, unknown>[] {
+  return Array.isArray(v) && v.length > 0 && v.every(isPlainRecord);
+}
+
+function cellText(v: unknown): string {
+  if (v === undefined) return "";
+  if (v === null) return "null";
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) return v.length ? v.map(cellText).join(", ") : "(none)";
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
+}
+
+/** Renders ANY step's payload shape as a readable table -- a line-numbered
+ * record table for an array of records (e.g. fetched tickets), a simple
+ * field table for a flat object (e.g. tool-call arguments), or a single
+ * escaped line for a scalar. No diffing here; the three comparison columns
+ * in renderGatekeeperComparison sit side by side instead. */
+function renderValueTable(value: unknown): string {
+  if (value === null || value === undefined) {
+    return `<p class="muted" style="margin:0">(none)</p>`;
+  }
+  if (Array.isArray(value) && value.length === 0) {
+    return `<p class="muted" style="margin:0">0 records</p>`;
+  }
+  if (isRecordArray(value)) {
+    const keys = Array.from(new Set(value.flatMap((rec) => Object.keys(rec))));
+    const rows = value
+      .map(
+        (rec, i) => `
+      <tr>
+        <td class="mono muted">${i + 1}</td>
+        ${keys.map((k) => `<td class="mono">${escapeHtml(cellText(rec[k]))}</td>`).join("")}
+      </tr>`,
+      )
+      .join("");
+    return `
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead><tr><th>#</th>${keys.map((k) => `<th>${escapeHtml(k)}</th>`).join("")}</tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  }
+  if (isPlainRecord(value)) {
+    const rows = Object.entries(value)
+      .map(([k, v]) => `<tr><td class="mono muted">${escapeHtml(k)}</td><td class="mono">${escapeHtml(cellText(v))}</td></tr>`)
+      .join("");
+    return `<table class="data-table"><tbody>${rows}</tbody></table>`;
+  }
+  return `<p class="mono" style="margin:0">${escapeHtml(cellText(value))}</p>`;
+}
+
+/**
+ * The visual centerpiece: for every tool the external LLM asked for, shows
+ * what it asked for, what it would have gotten with no gatekeeper at all
+ * (real data -- see counterfactual_context's doc comment), and what
+ * actually left to the external LLM (reflecting BOTH checkpoints: a
+ * checkpoint1-trimmed tool's "with gatekeeper" column already has fewer/
+ * stripped records, and if checkpoint2 additionally redacted/anonymized a
+ * field, that shows up here too since this reads the final `sent` data).
+ */
+function renderGatekeeperComparison(r: ProvenanceRecord): string {
+  if (!r.asked.length) return "";
+  const sentObj = isPlainRecord(r.sent) ? r.sent : null;
+  const blocks = r.asked
+    .map(({ tool, args }) => {
+      const cp1 = r.checkpoint1.find((c: Checkpoint1Record) => c.tool === tool);
+      const gated = !!cp1 && cp1.action !== "allow";
+      const withoutGatekeeper = gated ? r.counterfactual_context[tool] : r.assembled_context[tool];
+      const withGatekeeper = cp1?.blocked ? null : sentObj ? sentObj[tool] : null;
+      return `
+        <div class="compare-block">
+          <div class="compare-header">
+            <strong>${escapeHtml(tool)}</strong>
+            ${cp1 ? `<span class="pill ${cp1.blocked ? "blocked" : "done"}">${escapeHtml(cp1.action)} · ${escapeHtml(cp1.rule)}</span>` : ""}
+          </div>
+          <div class="compare-grid">
+            <div class="compare-col">
+              <div class="compare-label">Asked for</div>
+              ${renderValueTable(args)}
+            </div>
+            <div class="compare-col compare-col-risk">
+              <div class="compare-label">Without gatekeeper</div>
+              ${renderValueTable(withoutGatekeeper ?? null)}
+            </div>
+            <div class="compare-col compare-col-safe">
+              <div class="compare-label">With gatekeeper</div>
+              ${withGatekeeper === null ? `<p class="blocked" style="margin:0">BLOCKED &mdash; nothing sent</p>` : renderValueTable(withGatekeeper)}
+            </div>
+          </div>
+        </div>`;
+    })
+    .join("");
+  return `
+    <div class="panel">
+      <h3 style="margin-top:0">Gatekeeper impact</h3>
+      <p class="muted">What the external LLM asked for, what it would have received with no gatekeeper at all (fetched for real, for comparison -- never sent anywhere), and what it actually got.</p>
+      ${blocks}
+    </div>
+  `;
 }
 
 function wireEvents() {

@@ -38,6 +38,10 @@ export interface ChainStepRecord {
 export interface Checkpoint1Record {
   tool: string;
   requested_args: Record<string, unknown>;
+  /** The transformed args the tool actually ran with, or null if denied (no after-state to show). */
+  outcome: Record<string, unknown> | null;
+  /** True if this tool call never executed at all (checkpoint1 denied it outright). */
+  blocked: boolean;
   facts: unknown;
   rule: string;
   action: string;
@@ -67,6 +71,16 @@ export interface ProvenanceRecord {
   blocked: boolean;
   blocked_reason: string | null;
   chain_steps: ChainStepRecord[];
+  /**
+   * Per-tool results fetched with the external LLM's ORIGINAL, un-gated
+   * arguments -- real on-chain fetches via the same gatekeeper-toolset
+   * artefact, purely so the UI can show "what would have left without the
+   * gatekeeper" next to what actually did. Only populated for tools
+   * checkpoint1 actually changed (trim/redact/anonymize/deny); an
+   * "allow" tool's counterfactual is identical to assembled_context, so
+   * it's never re-fetched. Never sent to the external LLM.
+   */
+  counterfactual_context: Record<string, unknown>;
   provenance_da?: { agreementId: string; submitBlock: number; submitTxHash: string };
   policy_da: { checkpoint1: PublishedPolicyRef; checkpoint2: PublishedPolicyRef };
 }
@@ -121,8 +135,7 @@ async function applyAction(identity: Identity, label: string, action: string, pa
   return outcome;
 }
 
-async function executeToolBatch(identity: Identity, calls: { name: string; arguments: Record<string, unknown> }[], steps: ChainStepRecord[], onEvent: (e: UiEvent) => void): Promise<{ name: string; result?: unknown; error?: string }[]> {
-  const label = "tool_execution";
+async function executeToolBatch(identity: Identity, calls: { name: string; arguments: Record<string, unknown> }[], steps: ChainStepRecord[], onEvent: (e: UiEvent) => void, label = "tool_execution"): Promise<{ name: string; result?: unknown; error?: string }[]> {
   onEvent({ type: "step-start", label, artefact: "gatekeeper-toolset" });
   const settings = loadSettings();
   const input = JSON.stringify({ apiBaseUrl: settings.mockApiBaseUrl, apiKey: settings.mockApiKey, calls });
@@ -160,6 +173,10 @@ export async function runTask(identity: Identity, scenario: string, userAsk: str
   const checkpoint1Records: Checkpoint1Record[] = [];
   const asked: ProvenanceRecord["asked"] = [];
   const approvedCalls: { name: string; arguments: Record<string, unknown> }[] = [];
+  // Original (un-gated) args for every tool checkpoint1 actually changed --
+  // re-fetched for real after the main run, purely to show "what would
+  // have left without the gatekeeper" (see counterfactual_context above).
+  const counterfactualCalls: { name: string; arguments: Record<string, unknown> }[] = [];
 
   // Checkpoint 1, per requested tool call: gateway facts -> policy decision -> apply action.
   for (const call of plan.toolCalls) {
@@ -175,13 +192,15 @@ export async function runTask(identity: Identity, scenario: string, userAsk: str
     const decision = await evaluatePolicy(identity, `checkpoint1_policy[${call.name}]`, "checkpoint1", config.policy.checkpoint1, { tool: call.name, requested: call.arguments, facts }, chainSteps, onEvent);
     const outcome = await applyAction(identity, `checkpoint1_action[${call.name}]`, decision.action, decision.params, call.arguments, chainSteps, onEvent);
 
+    if (decision.action !== "allow") counterfactualCalls.push({ name: call.name, arguments: call.arguments });
+
     if (outcome?.blocked) {
-      checkpoint1Records.push({ tool: call.name, requested_args: call.arguments, facts, rule: decision.rule, action: decision.action, reason: decision.reason, note: `DENIED: ${outcome.reason}` });
+      checkpoint1Records.push({ tool: call.name, requested_args: call.arguments, outcome: null, blocked: true, facts, rule: decision.rule, action: decision.action, reason: decision.reason, note: `DENIED: ${outcome.reason}` });
       onEvent({ type: "note", message: `checkpoint1 [${call.name}]: DENIED by rule "${decision.rule}" -- ${decision.reason}` });
       continue; // tool never executes
     }
 
-    checkpoint1Records.push({ tool: call.name, requested_args: call.arguments, facts, rule: decision.rule, action: decision.action, reason: decision.reason, note: "approved" });
+    checkpoint1Records.push({ tool: call.name, requested_args: call.arguments, outcome, blocked: false, facts, rule: decision.rule, action: decision.action, reason: decision.reason, note: "approved" });
     onEvent({ type: "note", message: `checkpoint1 [${call.name}]: ${decision.action} by rule "${decision.rule}"` });
     approvedCalls.push({ name: call.name, arguments: outcome }); // outcome is the (possibly trimmed) args
   }
@@ -193,6 +212,18 @@ export async function runTask(identity: Identity, scenario: string, userAsk: str
     for (const r of results) {
       if ("result" in r) assembledContext[r.name] = r.result;
       else onEvent({ type: "note", message: `tool execution [${r.name}]: ERROR -- ${r.error}` });
+    }
+  }
+
+  // Comparison-only fetch, same artefact, original args -- never part of
+  // what's sent to the external LLM, exists purely so the UI can show the
+  // gap between "what would have left" and "what actually did."
+  const counterfactualContext: Record<string, unknown> = {};
+  if (counterfactualCalls.length) {
+    onEvent({ type: "note", message: `Fetching unrestricted comparison data for: ${counterfactualCalls.map((c) => c.name).join(", ")} (demo-only, never sent to the external LLM)` });
+    const cfResults = await executeToolBatch(identity, counterfactualCalls, chainSteps, onEvent, "counterfactual_fetch");
+    for (const r of cfResults) {
+      if ("result" in r) counterfactualContext[r.name] = r.result;
     }
   }
 
@@ -245,6 +276,7 @@ export async function runTask(identity: Identity, scenario: string, userAsk: str
     blocked,
     blocked_reason: blockedReason,
     chain_steps: chainSteps,
+    counterfactual_context: counterfactualContext,
     policy_da: config.policyDA,
   };
 

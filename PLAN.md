@@ -133,6 +133,19 @@ puts it in via Settings. Local dev uses `.env.local` (gitignored, copy
 `.env.local.example`) for convenience, including a real key for testing —
 that file is never deployed.
 
+**Real incident, 2026-12-22**: `netlify deploy --prod --dir=dist` does NOT
+just upload `dist/` as-is — by default it runs `netlify.toml`'s own
+`command = "npm run build"` internally first, using whatever `.env.local`
+exists on disk AT DEPLOY TIME, and overwrites `dist/` with that result
+before uploading. A manually-verified-clean local build is worthless
+protection against this: restoring `.env.local` (for local dev
+convenience) and then running `netlify deploy` in the same breath baked
+the real OpenRouter key into a production bundle that was briefly live at
+the real URL, confirmed by fetching the deployed JS and grepping for the
+key. Always deploy with `--no-build` once `dist/` has been built and
+grepped clean locally -- that flag is what actually guarantees Netlify
+uploads the exact files you checked, nothing rebuilt in between.
+
 ## Out of scope (for now)
 
 Magic Link auth, an embedded faucet, a backend of any kind, persistent
