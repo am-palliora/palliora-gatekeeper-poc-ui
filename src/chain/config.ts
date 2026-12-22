@@ -46,6 +46,12 @@ export const config = {
   computeRate: env.VITE_COMPUTE_RATE ?? "0.00001",
   resultTimeoutBlocks: Number(env.VITE_RESULT_TIMEOUT_BLOCKS ?? 300),
   authServiceUrl: env.VITE_AUTH_SERVICE_URL ?? "http://13.219.218.134:3000",
+  // Mirrors palliora-workbench-adapter's src/config.ts EXPLORER_* vars --
+  // every step here is a compute agreement, so only the contract path is
+  // needed (no transaction/{{block}}-{{index}} link, since computeCall.ts
+  // never surfaces an extrinsic index, only agreementId/block/txHash).
+  explorerBaseUrl: env.VITE_EXPLORER_BASE_URL ?? "https://staging.manas.palliora.org",
+  explorerContractPath: env.VITE_EXPLORER_CONTRACT_PATH ?? "/compute-contract/{{id}}",
   awsRegion: env.VITE_AWS_REGION ?? "us-east-1",
   awsS3Bucket: env.VITE_AWS_S3_BUCKET ?? "palliora-storage",
   guardianNodePubkeys: JSON.parse(env.VITE_GUARDIAN_NODE_PUBKEYS ?? "{}") as Record<string, string>,

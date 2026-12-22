@@ -16,6 +16,8 @@ interface ImportMetaEnv {
   readonly VITE_EXTERNAL_MODEL?: string;
   readonly VITE_MOCK_API_BASE_URL?: string;
   readonly VITE_MOCK_API_KEY?: string;
+  readonly VITE_EXPLORER_BASE_URL?: string;
+  readonly VITE_EXPLORER_CONTRACT_PATH?: string;
 }
 
 interface ImportMeta {

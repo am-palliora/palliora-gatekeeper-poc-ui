@@ -1,5 +1,6 @@
 import "./style.css";
-import { ensureSdkInit } from "./chain/config.js";
+import { ensureSdkInit, config } from "./chain/config.js";
+import { contractLink } from "./chain/explorerLinks.js";
 import { hasMetaMask, connectAndDerive, fetchBalance, type DerivedIdentity } from "./wallet.js";
 import { selectGuardian } from "./chain/guardian.js";
 import { runTask, type UiEvent, type ProvenanceRecord } from "./dispatcher.js";
@@ -10,6 +11,7 @@ ensureSdkInit();
 const app = document.querySelector<HTMLDivElement>("#app")!;
 
 type StepStatus = "running" | "done";
+type Tab = "run" | "policies";
 interface StepRow {
   label: string;
   artefact: string;
@@ -17,6 +19,7 @@ interface StepRow {
   agreementId?: string;
   submitBlock?: number;
   progress?: string;
+  detail?: string;
 }
 
 interface State {
@@ -33,6 +36,7 @@ interface State {
   runError: string | null;
   settings: UserSettings;
   settingsOpen: boolean;
+  tab: Tab;
 }
 
 const state: State = {
@@ -49,19 +53,65 @@ const state: State = {
   runError: null,
   settings: loadSettings(),
   settingsOpen: !hasRequiredSettings(loadSettings()),
+  tab: "run",
 };
 
 function render() {
   app.innerHTML = `
     <h1>Palliora Gatekeeper PoC</h1>
     <p class="subtitle">No-middleware demo &mdash; your browser signs its own transactions and decrypts its own results, direct to the Palliora chain.</p>
+    ${renderTabs()}
+    ${state.tab === "run" ? renderRunTab() : renderPoliciesTab()}
+  `;
+  wireEvents();
+}
+
+function renderTabs(): string {
+  return `
+    <div class="tabs">
+      <button class="tab-btn ${state.tab === "run" ? "active" : ""}" id="tab-run">Run</button>
+      <button class="tab-btn ${state.tab === "policies" ? "active" : ""}" id="tab-policies">Policies</button>
+    </div>
+  `;
+}
+
+function renderRunTab(): string {
+  return `
     ${renderSettingsPanel()}
     ${renderWalletPanel()}
     ${state.identity ? renderAskPanel() : ""}
     ${state.steps.length || state.notes.length ? renderProgressPanel() : ""}
     ${state.record ? renderResultPanel() : ""}
   `;
-  wireEvents();
+}
+
+function renderPolicyBlock(title: string, rego: string, da: { agreementId: string; submitBlock: number; publishedAt: string }): string {
+  return `
+    <div class="panel">
+      <h3 style="margin-top:0">${escapeHtml(title)}</h3>
+      <p class="muted">
+        Sealed to DA once per policy version &mdash;
+        <a href="${contractLink(da.agreementId)}" target="_blank" rel="noopener" class="mono">${da.agreementId}</a>
+        @ block ${da.submitBlock} (published ${new Date(da.publishedAt).toLocaleString()})
+      </p>
+      <pre class="policy-text">${escapeHtml(rego)}</pre>
+    </div>
+  `;
+}
+
+function renderPoliciesTab(): string {
+  return `
+    <div class="panel">
+      <p class="muted">
+        These two Rego policies are evaluated on-chain by the <span class="mono">gatekeeper-policy</span> artefact
+        at checkpoint 1 (per requested tool call, before it executes) and checkpoint 2 (on the whole assembled
+        context, right before it leaves to the external LLM). The text below is exactly what's sealed to DA and
+        cited in every turn's provenance record.
+      </p>
+    </div>
+    ${renderPolicyBlock("Checkpoint 1 — tool-call request policy", config.policy.checkpoint1, config.policyDA.checkpoint1)}
+    ${renderPolicyBlock("Checkpoint 2 — outbound context policy", config.policy.checkpoint2, config.policyDA.checkpoint2)}
+  `;
 }
 
 function renderSettingsPanel(): string {
@@ -150,7 +200,12 @@ function renderProgressPanel(): string {
         <div>
           <div class="step-label">${escapeHtml(s.label)} <span class="muted">(${escapeHtml(s.artefact)})</span></div>
           ${s.progress ? `<div class="step-meta">${escapeHtml(s.progress)}</div>` : ""}
-          ${s.agreementId ? `<div class="step-meta mono">${s.agreementId} @ block ${s.submitBlock}</div>` : ""}
+          ${s.detail ? `<div class="step-detail">${escapeHtml(s.detail)}</div>` : ""}
+          ${
+            s.agreementId
+              ? `<div class="step-meta mono"><a href="${contractLink(s.agreementId)}" target="_blank" rel="noopener">${s.agreementId}</a> @ block ${s.submitBlock}</div>`
+              : ""
+          }
         </div>
         <span class="pill ${s.status}">${s.status === "running" ? "running" : "settled"}</span>
       </div>`,
@@ -179,10 +234,10 @@ function renderResultPanel(): string {
         ${r.checkpoint1.map((c) => `<div class="note">${escapeHtml(c.tool)}: ${escapeHtml(c.action)} by rule "${escapeHtml(c.rule)}" &mdash; ${escapeHtml(c.note)}</div>`).join("")}
         <p><strong>Checkpoint 2 decision</strong></p>
         <div class="note">${escapeHtml(r.checkpoint2.action)} by rule "${escapeHtml(r.checkpoint2.rule)}" &mdash; ${escapeHtml(r.checkpoint2.note)}</div>
-        <p><strong>Policy DA citations</strong> (sealed once per policy version, not fetched through -- see the chain repo's HOW-IT-WORKS.md)</p>
-        <div class="note mono">checkpoint1: ${r.policy_da.checkpoint1.agreementId}</div>
-        <div class="note mono">checkpoint2: ${r.policy_da.checkpoint2.agreementId}</div>
-        ${r.provenance_da ? `<p><strong>This turn's provenance record</strong></p><div class="note mono">${r.provenance_da.agreementId} @ block ${r.provenance_da.submitBlock}</div>` : ""}
+        <p><strong>Policy DA citations</strong> (sealed once per policy version, not fetched through -- see the chain repo's HOW-IT-WORKS.md, or the Policies tab above)</p>
+        <div class="note mono">checkpoint1: <a href="${contractLink(r.policy_da.checkpoint1.agreementId)}" target="_blank" rel="noopener">${r.policy_da.checkpoint1.agreementId}</a></div>
+        <div class="note mono">checkpoint2: <a href="${contractLink(r.policy_da.checkpoint2.agreementId)}" target="_blank" rel="noopener">${r.policy_da.checkpoint2.agreementId}</a></div>
+        ${r.provenance_da ? `<p><strong>This turn's provenance record</strong></p><div class="note mono"><a href="${contractLink(r.provenance_da.agreementId)}" target="_blank" rel="noopener">${r.provenance_da.agreementId}</a> @ block ${r.provenance_da.submitBlock}</div>` : ""}
       </details>
     </div>
   `;
@@ -195,6 +250,14 @@ function escapeHtml(s: string): string {
 }
 
 function wireEvents() {
+  document.querySelector("#tab-run")?.addEventListener("click", () => {
+    state.tab = "run";
+    render();
+  });
+  document.querySelector("#tab-policies")?.addEventListener("click", () => {
+    state.tab = "policies";
+    render();
+  });
   document.querySelector("#connect-btn")?.addEventListener("click", onConnect);
   document.querySelector("#refresh-balance-btn")?.addEventListener("click", onRefreshBalance);
   document.querySelector("#run-btn")?.addEventListener("click", onRun);
@@ -266,7 +329,11 @@ function onEvent(e: UiEvent) {
       row.agreementId = e.agreementId;
       row.submitBlock = e.submitBlock;
       row.progress = undefined;
+      if (e.detail) row.detail = e.detail;
     }
+  } else if (e.type === "step-detail") {
+    const row = [...state.steps].reverse().find((s) => s.label === e.label);
+    if (row) row.detail = e.detail;
   } else if (e.type === "note") {
     state.notes.push(e.message);
   }

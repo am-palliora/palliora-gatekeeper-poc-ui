@@ -82,8 +82,18 @@ interface PolicyDecision {
 export type UiEvent =
   | { type: "step-start"; label: string; artefact: string }
   | { type: "step-progress"; label: string; message: string }
-  | { type: "step-done"; label: string; artefact: string; agreementId: string; submitBlock: number; submitTxHash: string }
+  | { type: "step-done"; label: string; artefact: string; agreementId: string; submitBlock: number; submitTxHash: string; detail?: string }
+  // Attached after step-done, only for steps whose human-readable result
+  // (plan/facts/answer) is decoded by the CALLER after the chain call
+  // returns -- evaluatePolicy/applyAction/executeToolBatch below decode
+  // result.content themselves, so they can put `detail` straight on their
+  // own step-done event instead.
+  | { type: "step-detail"; label: string; detail: string }
   | { type: "note"; message: string };
+
+function truncate(s: string, n: number): string {
+  return s.length > n ? `${s.slice(0, n)}…` : s;
+}
 
 async function evaluatePolicy(identity: Identity, label: string, checkpoint: string, policyText: string, opaInput: unknown, steps: ChainStepRecord[], onEvent: (e: UiEvent) => void): Promise<PolicyDecision> {
   onEvent({ type: "step-start", label, artefact: "gatekeeper-policy" });
@@ -91,8 +101,10 @@ async function evaluatePolicy(identity: Identity, label: string, checkpoint: str
   const onProgress: ProgressFn = (message) => onEvent({ type: "step-progress", label, message });
   const result = await callArtefact(identity.signer, identity.encAccount, identity.guardian, "gatekeeper-policy", payload, onProgress);
   steps.push({ step: label, artefact: "gatekeeper-policy", agreementId: result.agreementId, submitBlock: result.submitBlock, submitTxHash: result.submitTxHash });
-  onEvent({ type: "step-done", label, artefact: "gatekeeper-policy", agreementId: result.agreementId, submitBlock: result.submitBlock, submitTxHash: result.submitTxHash });
-  return JSON.parse(result.content);
+  const decision: PolicyDecision = JSON.parse(result.content);
+  const detail = `${decision.action} via rule "${decision.rule}" — ${decision.reason}`;
+  onEvent({ type: "step-done", label, artefact: "gatekeeper-policy", agreementId: result.agreementId, submitBlock: result.submitBlock, submitTxHash: result.submitTxHash, detail });
+  return decision;
 }
 
 async function applyAction(identity: Identity, label: string, action: string, params: Record<string, unknown>, payload: unknown, steps: ChainStepRecord[], onEvent: (e: UiEvent) => void): Promise<any> {
@@ -101,8 +113,12 @@ async function applyAction(identity: Identity, label: string, action: string, pa
   const onProgress: ProgressFn = (message) => onEvent({ type: "step-progress", label, message });
   const result = await callArtefact(identity.signer, identity.encAccount, identity.guardian, "gatekeeper-action", input, onProgress);
   steps.push({ step: label, artefact: "gatekeeper-action", agreementId: result.agreementId, submitBlock: result.submitBlock, submitTxHash: result.submitTxHash });
-  onEvent({ type: "step-done", label, artefact: "gatekeeper-action", agreementId: result.agreementId, submitBlock: result.submitBlock, submitTxHash: result.submitTxHash });
-  return JSON.parse(result.content);
+  const outcome = JSON.parse(result.content);
+  const detail = outcome?.blocked
+    ? `Blocked — ${outcome.reason}`
+    : `"${action}" applied${Object.keys(params).length ? ` (${JSON.stringify(params)})` : ""}`;
+  onEvent({ type: "step-done", label, artefact: "gatekeeper-action", agreementId: result.agreementId, submitBlock: result.submitBlock, submitTxHash: result.submitTxHash, detail });
+  return outcome;
 }
 
 async function executeToolBatch(identity: Identity, calls: { name: string; arguments: Record<string, unknown> }[], steps: ChainStepRecord[], onEvent: (e: UiEvent) => void): Promise<{ name: string; result?: unknown; error?: string }[]> {
@@ -113,8 +129,10 @@ async function executeToolBatch(identity: Identity, calls: { name: string; argum
   const onProgress: ProgressFn = (message) => onEvent({ type: "step-progress", label, message });
   const result = await callArtefact(identity.signer, identity.encAccount, identity.guardian, "gatekeeper-toolset", input, onProgress);
   steps.push({ step: label, artefact: "gatekeeper-toolset", agreementId: result.agreementId, submitBlock: result.submitBlock, submitTxHash: result.submitTxHash });
-  onEvent({ type: "step-done", label, artefact: "gatekeeper-toolset", agreementId: result.agreementId, submitBlock: result.submitBlock, submitTxHash: result.submitTxHash });
-  return JSON.parse(result.content).results;
+  const results: { name: string; result?: unknown; error?: string }[] = JSON.parse(result.content).results;
+  const detail = results.map((r) => (r.error ? `${r.name}: ERROR — ${r.error}` : `${r.name}: ok`)).join(", ");
+  onEvent({ type: "step-done", label, artefact: "gatekeeper-toolset", agreementId: result.agreementId, submitBlock: result.submitBlock, submitTxHash: result.submitTxHash, detail });
+  return results;
 }
 
 function stepRecorder(chainSteps: ChainStepRecord[], onEvent: (e: UiEvent) => void, label: string, artefact: string): OnStepFn {
@@ -133,6 +151,10 @@ export async function runTask(identity: Identity, scenario: string, userAsk: str
 
   // Step 1: external LLM decides what tool calls it needs. Real model reasoning, not scripted.
   const plan = await planToolCalls(identity.signer, identity.encAccount, identity.guardian, userAsk, stepRecorder(chainSteps, onEvent, "plan_tool_calls", "llm-proxy"));
+  const planSummary = plan.toolCalls.length
+    ? `Requested: ${plan.toolCalls.map((t) => `${t.name}(${JSON.stringify(t.arguments)})`).join(", ")}`
+    : "No tool calls requested";
+  onEvent({ type: "step-detail", label: "plan_tool_calls", detail: planSummary });
   onEvent({ type: "note", message: `External LLM requested ${plan.toolCalls.length} tool call(s): ${plan.toolCalls.map((t) => `${t.name}(${JSON.stringify(t.arguments)})`).join(", ")}` });
 
   const checkpoint1Records: Checkpoint1Record[] = [];
@@ -143,7 +165,13 @@ export async function runTask(identity: Identity, scenario: string, userAsk: str
   for (const call of plan.toolCalls) {
     asked.push({ tool: call.name, args: call.arguments });
 
-    const facts = await extractCheckpoint1Facts(identity.signer, identity.encAccount, identity.guardian, call.name, call.arguments, stepRecorder(chainSteps, onEvent, `checkpoint1_facts[${call.name}]`, "llm-proxy"));
+    const factsLabel = `checkpoint1_facts[${call.name}]`;
+    const facts = await extractCheckpoint1Facts(identity.signer, identity.encAccount, identity.guardian, call.name, call.arguments, stepRecorder(chainSteps, onEvent, factsLabel, "llm-proxy"));
+    onEvent({
+      type: "step-detail",
+      label: factsLabel,
+      detail: `Sensitivity: ${facts.sensitivity} · unreleased data: ${facts.contains_unreleased_data} · categories: ${facts.data_categories.join(", ") || "none"}`,
+    });
     const decision = await evaluatePolicy(identity, `checkpoint1_policy[${call.name}]`, "checkpoint1", config.policy.checkpoint1, { tool: call.name, requested: call.arguments, facts }, chainSteps, onEvent);
     const outcome = await applyAction(identity, `checkpoint1_action[${call.name}]`, decision.action, decision.params, call.arguments, chainSteps, onEvent);
 
@@ -170,6 +198,11 @@ export async function runTask(identity: Identity, scenario: string, userAsk: str
 
   // Checkpoint 2: re-evaluate the WHOLE assembled context before it leaves.
   const cp2Facts = await extractCheckpoint2Facts(identity.signer, identity.encAccount, identity.guardian, assembledContext, stepRecorder(chainSteps, onEvent, "checkpoint2_facts", "llm-proxy"));
+  onEvent({
+    type: "step-detail",
+    label: "checkpoint2_facts",
+    detail: `Categories present: ${cp2Facts.data_categories_present.join(", ") || "none"}${cp2Facts.aggregation_concern ? ` · concern: ${cp2Facts.aggregation_concern}` : ""}`,
+  });
   const cp2Decision = await evaluatePolicy(identity, "checkpoint2_policy", "checkpoint2", config.policy.checkpoint2, { included_data_categories: cp2Facts.data_categories_present }, chainSteps, onEvent);
   const cp2Outcome = await applyAction(identity, "checkpoint2_action", cp2Decision.action, cp2Decision.params, assembledContext, chainSteps, onEvent);
 
@@ -187,6 +220,7 @@ export async function runTask(identity: Identity, scenario: string, userAsk: str
     onEvent({ type: "note", message: `checkpoint2: ${cp2Decision.action} by rule "${cp2Decision.rule}"` });
     // Step 9: final answer, external LLM only ever sees what survived both checkpoints.
     returned = await answerWithData(identity.signer, identity.encAccount, identity.guardian, userAsk, sent, stepRecorder(chainSteps, onEvent, "final_answer", "llm-proxy"));
+    onEvent({ type: "step-detail", label: "final_answer", detail: truncate(returned, 200) });
     onEvent({ type: "note", message: `External LLM answer: ${returned}` });
   }
 
@@ -217,7 +251,15 @@ export async function runTask(identity: Identity, scenario: string, userAsk: str
   onEvent({ type: "step-start", label: "publish_provenance", artefact: "DA" });
   const published = await publishProvenance(identity.signer, record);
   record.provenance_da = published;
-  onEvent({ type: "step-done", label: "publish_provenance", artefact: "DA", agreementId: published.agreementId, submitBlock: published.submitBlock, submitTxHash: published.submitTxHash });
+  onEvent({
+    type: "step-done",
+    label: "publish_provenance",
+    artefact: "DA",
+    agreementId: published.agreementId,
+    submitBlock: published.submitBlock,
+    submitTxHash: published.submitTxHash,
+    detail: `Sealed ${chainSteps.length} chain step(s) + both checkpoint decisions to DA`,
+  });
 
   return record;
 }

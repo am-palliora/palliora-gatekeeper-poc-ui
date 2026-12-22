@@ -118,6 +118,46 @@ textarea {
 .step:last-child { border-bottom: none; }
 .step-label { font-weight: 500; }
 .step-meta { color: var(--muted); font-size: 0.8rem; }
+.step-detail {
+  color: var(--text);
+  font-size: 0.85rem;
+  margin: 4px 0;
+  line-height: 1.4;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.tab-btn {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--muted);
+  padding: 8px 4px;
+  margin-right: 20px;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+.tab-btn.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.policy-text {
+  background: #0d0f14;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  padding: 14px;
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
 
 .note {
   color: var(--muted);
